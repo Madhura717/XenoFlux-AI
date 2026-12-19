@@ -12,12 +12,14 @@ import plotly.graph_objects as go
 import streamlit as st
 from sklearn.decomposition import PCA
 
+from audio import embedder
 from audio.audio_analysis import analyze_audio
-from discovery.unknown_detection import classify_open_set, cluster_unknowns
+from discovery.open_set import load_state
+from discovery.unknown_detection import cluster_unknowns
 from fusion.fusion import fuse
+from scripts.build_prototypes import build_reference_from_path
 from utils.config import (
     EMBEDDING_DIM,
-    KNOWN_SPECIES,
     MOCK_SEED,
     PROJECT_NAME,
     PROJECT_SUBTITLE,
@@ -66,25 +68,16 @@ def _render_result_card(
             with st.expander("Top-k candidates"):
                 df_k = pd.DataFrame(result.top_k)
                 if "score" in df_k.columns:
-                    df_k["score"] = df_k["score"].map(lambda v: f"{float(v):.1%}")
+                    df_k["score"] = df_k["score"].map(lambda v: f"{float(v):.3f}")
                 st.dataframe(df_k, use_container_width=True, hide_index=True)
 
 
-def _build_demo_prototypes() -> dict[str, list[float]]:
-    """Build deterministic mock species prototypes for the open-set demo."""
-    rng = np.random.default_rng(MOCK_SEED + 500)
-    prototypes: dict[str, list[float]] = {}
-    for species in KNOWN_SPECIES:
-        vec = rng.normal(0.0, 1.0, size=EMBEDDING_DIM)
-        norm = float(np.linalg.norm(vec)) or 1.0
-        prototypes[species] = [float(x / norm) for x in vec]
-    return prototypes
-
-
 def _build_demo_observations(n_items: int = 18) -> list[dict[str, Any]]:
-    """Generate deterministic mock observations for day-one dashboard demos."""
+    """Generate deterministic placeholder observations for empty-state dashboard demos."""
     rng = np.random.default_rng(MOCK_SEED)
-    habitats = ["Shola Forest", "Montane Grassland", "Tea Estate Edge", "Riparian Stream"]
+    habitats = ["Habitat A", "Habitat B", "Habitat C", "Habitat D"]
+    statuses = ["KNOWN", "AMBIGUOUS", "UNKNOWN", "NOISE"]
+    status_probs = [0.35, 0.25, 0.28, 0.12]
     records: list[dict[str, Any]] = []
 
     # Create 3 gentle synthetic embedding clusters so the 2D scatter looks meaningful.
@@ -92,34 +85,33 @@ def _build_demo_observations(n_items: int = 18) -> list[dict[str, Any]]:
 
     for idx in range(n_items):
         cluster_hint = idx % 3
-        raw_audio = analyze_audio(f"demo_clip_{idx:02d}.wav")
-        raw_image = analyze_image(f"demo_trap_{idx:02d}.jpg")
-        meta = {
-            "habitat": str(rng.choice(habitats)),
-            "elevation_m": int(rng.integers(1100, 2350)),
-            "site": f"NIL-{cluster_hint + 1:02d}",
-        }
-        fused = fuse(raw_audio, raw_image, meta)
-
-        # Nudge unknown/ambiguous embeddings toward synthetic cluster centers
-        # so the mock scatter plot shows visible candidate species groups.
+        status = str(rng.choice(statuses, p=status_probs))
+        confidence = round(float(rng.uniform(0.25, 0.94)), 3)
+        plausibility = round(float(rng.uniform(0.35, 0.96)), 3)
+        base_priority = {"UNKNOWN": 0.85, "AMBIGUOUS": 0.60, "KNOWN": 0.20, "NOISE": 0.05}[status]
+        priority = round(float(np.clip(base_priority + (1.0 - confidence) * 0.12, 0.0, 1.0)), 3)
+        label = (
+            f"Demo Class {cluster_hint + 1}"
+            if status in ("KNOWN", "AMBIGUOUS")
+            else ("Unknown Observation" if status == "UNKNOWN" else "Environmental Noise")
+        )
         vec = centers[cluster_hint] + rng.normal(0.0, 0.45, size=EMBEDDING_DIM)
         norm = float(np.linalg.norm(vec)) or 1.0
-        fused.embedding = [round(float(x / norm), 5) for x in vec]
+        emb = [round(float(x / norm), 5) for x in vec]
 
         records.append(
             {
-                "observation_id": fused.observation_id,
-                "species": fused.top_species,
-                "status": fused.status,
-                "confidence": fused.confidence,
-                "ecological_plausibility": fused.ecological_plausibility,
-                "investigation_priority": fused.investigation_priority,
-                "habitat": meta["habitat"],
-                "elevation_m": meta["elevation_m"],
-                "site": meta["site"],
-                "explanation": fused.explanation,
-                "embedding": fused.embedding,
+                "observation_id": f"DEMO-{idx:03d}",
+                "species": label,
+                "status": status,
+                "confidence": confidence,
+                "ecological_plausibility": plausibility,
+                "investigation_priority": priority,
+                "habitat": str(rng.choice(habitats)),
+                "elevation_m": int(rng.integers(1100, 2350)),
+                "site": f"SITE-{cluster_hint + 1:02d}",
+                "explanation": "Demo placeholder observation shown until a dataset is loaded.",
+                "embedding": emb,
             }
         )
     return records
@@ -139,18 +131,82 @@ def render_dashboard() -> None:
     st.title(f"🌿 {PROJECT_NAME}")
     st.caption(PROJECT_SUBTITLE)
     st.info(
-        "Day-1 Scaffold Mode: Species predictions, open-set scores, and ecological "
-        "plausibility currently use **deterministic mock models**. Uploading an audio "
-        "file renders a **real Mel spectrogram** via `librosa` + `plotly`."
+        "Audio analysis is **live & dataset-agnostic** (embedding → noise filter → "
+        "open-set prototype matching). Vision and ecological plausibility currently "
+        "use mock scaffolds."
     )
+    if embedder.USING_FALLBACK:
+        st.warning(
+            f"⚠️ **Fallback audio embedder active:** {embedder.FALLBACK_REASON}"
+        )
 
-    # ---- Sidebar Uploads ----
+    # ---- Sidebar Uploads & Reference Dataset ----
     with st.sidebar:
+        st.header("Reference dataset")
+        ref_path_input = st.text_input(
+            "Dataset folder or CSV/XLSX path",
+            value="",
+            placeholder="e.g. data/raw/my_dataset",
+            help="Supports folder-per-species, file+label CSV/XLSX, or numeric feature CSV.",
+        )
+        if st.button("Build / rebuild reference", use_container_width=True):
+            if not ref_path_input.strip():
+                st.error("Please enter a valid dataset folder or CSV/XLSX path.")
+            else:
+                progress_bar = st.progress(0.0, text="Loading dataset...")
+                try:
+                    def _on_progress(frac: float, msg: str) -> None:
+                        progress_bar.progress(float(np.clip(frac, 0.0, 1.0)), text=msg)
+
+                    summary = build_reference_from_path(
+                        ref_path_input.strip(),
+                        progress_callback=_on_progress,
+                    )
+                    progress_bar.progress(1.0, text="Reference built!")
+                    st.session_state["reference_summary"] = summary
+                    st.success(
+                        f"Built reference for {summary['num_species']} class(es)!"
+                    )
+                except Exception as exc:
+                    progress_bar.empty()
+                    st.error(f"Could not build reference dataset: {exc}")
+
+        if "reference_summary" in st.session_state:
+            ref_sum = st.session_state["reference_summary"]
+            rep = ref_sum["report"]
+            with st.expander("Data-quality report", expanded=True):
+                st.write(f"**Layout:** `{rep.get('layout', 'unknown')}`")
+                st.write(f"**Rows:** {rep.get('rows', 0)} (labelled: {rep.get('labelled_rows', 0)})")
+                st.write(f"**Missing labels:** {rep.get('missing_labels', 0)}")
+                st.write(f"**Duplicates removed:** {rep.get('duplicates_removed', 0)}")
+                st.write(f"**Imbalance ratio:** {rep.get('imbalance_ratio')}")
+                st.write(f"**Species built:** {ref_sum.get('num_species', 0)}")
+                if ref_sum.get("rare_classes"):
+                    st.warning(f"Rare (<2 samples): {', '.join(ref_sum['rare_classes'])}")
+                if ref_sum.get("thresholds"):
+                    t = ref_sum["thresholds"]
+                    st.caption(
+                        f"Thresholds — known: {t.get('known_threshold')}, "
+                        f"margin: {t.get('margin_threshold')} "
+                        f"(n={t.get('samples_used')})"
+                    )
+        else:
+            existing_state = load_state()
+            if existing_state is not None:
+                proto_data, thresh = existing_state
+                st.caption(
+                    f"Loaded saved reference: {len(proto_data['prototypes'])} class(es), "
+                    f"known ≥ {thresh.get('known_threshold')}."
+                )
+            else:
+                st.caption("No reference dataset loaded yet.")
+
+        st.divider()
         st.header("Upload Observation")
         audio_file = st.file_uploader(
             "Audio Recording",
             type=["wav", "mp3", "flac", "ogg", "m4a"],
-            help="Upload a field audio clip to inspect its spectrogram and run mock analysis.",
+            help="Upload a field audio clip to inspect its spectrogram and run analysis.",
         )
         image_file = st.file_uploader(
             "Camera-Trap Image",
@@ -188,7 +244,7 @@ def render_dashboard() -> None:
         try:
             audio_bytes = audio_file.getvalue()
             tmp_audio = save_bytes_to_temp_file(audio_bytes, audio_file.name)
-            audio_result = analyze_audio(audio_file.name)
+            audio_result = analyze_audio(tmp_audio)
             spec_data = compute_mel_spectrogram(tmp_audio)
         except Exception as exc:
             st.error(
@@ -290,15 +346,34 @@ def _render_species_results_tab(
 
     _render_result_card("Fused Multimodal Decision", fused_result)
 
-    # Show open-set prototype check for educational transparency.
-    if fused_result.embedding:
-        open_set_check = classify_open_set(fused_result.embedding, _build_demo_prototypes())
-        st.caption(
-            f"Open-set prototype check (cosine similarity): "
-            f"**{open_set_check['status']}** | nearest prototype: "
-            f"`{open_set_check['top_species']}` "
-            f"(sim = {open_set_check['similarity']})"
-        )
+    # Show top-k similarity bar chart (prefers live audio top-k when available).
+    chart_source = (
+        audio_result
+        if (audio_result is not None and audio_result.top_k)
+        else fused_result
+    )
+    if chart_source.top_k:
+        bar_df = pd.DataFrame(chart_source.top_k)
+        if {"species", "score"}.issubset(bar_df.columns):
+            bar_df["score"] = bar_df["score"].astype(float)
+            bar_df = bar_df.sort_values("score", ascending=True)
+            chart_title = (
+                "Top-k Reference Similarity (Audio)"
+                if chart_source is audio_result
+                else "Top-k Candidate Scores"
+            )
+            fig_bar = px.bar(
+                bar_df,
+                x="score",
+                y="species",
+                orientation="h",
+                title=chart_title,
+                labels={"score": "Similarity / Score", "species": "Class"},
+                range_x=[min(0.0, float(bar_df["score"].min())), max(1.0, float(bar_df["score"].max()))],
+                height=max(240, 48 * len(bar_df) + 90),
+            )
+            fig_bar.update_traces(marker_color=STATUS_COLORS.get(chart_source.status, "#2563EB"))
+            st.plotly_chart(fig_bar, use_container_width=True)
 
     col_a, col_i = st.columns(2)
     with col_a:

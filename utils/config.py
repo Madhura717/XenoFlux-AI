@@ -20,6 +20,89 @@ PROJECT_SUBTITLE: Final[str] = (
 ROOT_DIR: Final[Path] = Path(__file__).resolve().parent.parent
 DATA_DIR: Final[Path] = ROOT_DIR / "data"
 SAMPLE_DATA_DIR: Final[Path] = DATA_DIR / "sample"
+MODELS_DIR: Final[Path] = ROOT_DIR / "models"
+PROTOTYPES_PATH: Final[Path] = MODELS_DIR / "prototypes.npz"
+THRESHOLDS_PATH: Final[Path] = MODELS_DIR / "thresholds.json"
+
+# Audio processing settings (PANNs expects 32 kHz mono audio).
+TARGET_SAMPLE_RATE: Final[int] = 32000
+MIN_AUDIO_SEC: Final[float] = 1.0
+MAX_AUDIO_SEC: Final[float] = 30.0
+LOUDEST_WINDOW_SEC: Final[float] = 10.0
+
+# PANNs AudioSet label groups for noise vs. biological sound filtering.
+# Edit these lists freely without touching logic code.
+NOISE_LABEL_GROUPS: Final[list[str]] = [
+    "rain",
+    "wind",
+    "thunder",
+    "thunderstorm",
+    "engine",
+    "vehicle",
+    "car",
+    "truck",
+    "motorcycle",
+    "aircraft",
+    "airplane",
+    "helicopter",
+    "machinery",
+    "traffic",
+    "construction",
+    "speech",
+    "human voice",
+    "conversation",
+    "music",
+    "singing",
+    "static",
+    "white noise",
+    "pink noise",
+    "noise",
+    "hum",
+    "buzz",
+    "hiss",
+    "water",
+    "waterfall",
+    "stream",
+]
+
+ANIMAL_LABEL_GROUPS: Final[list[str]] = [
+    "animal",
+    "bird",
+    "bird vocalization",
+    "chirp",
+    "tweet",
+    "squawk",
+    "crow",
+    "owl",
+    "cuckoo",
+    "woodpecker",
+    "frog",
+    "amphibian",
+    "croak",
+    "insect",
+    "cricket",
+    "cicada",
+    "bee",
+    "mosquito",
+    "fly",
+    "mammal",
+    "monkey",
+    "primate",
+    "dog",
+    "wolf",
+    "cat",
+    "roar",
+    "howl",
+    "grunt",
+    "growl",
+    "wild animals",
+]
+
+# Spectral noise-fallback thresholds (used when PANNs labels are unavailable).
+SPECTRAL_FLATNESS_NOISE_THRESHOLD: Final[float] = 0.45
+LOW_FREQ_ENERGY_NOISE_THRESHOLD: Final[float] = 0.72
+LOW_FREQ_CUTOFF_HZ: Final[float] = 300.0
+NOISE_SCORE_THRESHOLD: Final[float] = 0.55
 
 # Environment variables (kept empty in .env.example).
 HF_TOKEN: Final[str] = os.getenv("HF_TOKEN", "")

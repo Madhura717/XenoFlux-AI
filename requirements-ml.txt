@@ -1,8 +1,7 @@
-# Heavy ML dependencies for Phase 2 (do NOT install on day one unless ready).
-# Install later with: pip install -r requirements-ml.txt
+# Heavy ML dependencies for Phase 2 (CPU versions).
+# Do NOT install on day one unless ready. Install later with:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+#   pip install panns-inference
 
 torch
-open_clip_torch  # provides the `open_clip` Python package for BioCLIP
-umap-learn
-hdbscan
-birdnet
+panns-inference
