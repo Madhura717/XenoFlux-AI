@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from audio import audio_analysis
+from audio import audio_analysis, embedder
 from discovery.open_set import build_prototypes, calibrate_thresholds
 from scripts.build_prototypes import build_reference_from_path
 from utils.data_loader import load_dataset
@@ -43,7 +43,12 @@ def test_audio_open_set_known_unknown_noise(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """End-to-end check: KNOWN sine, UNKNOWN distant freq, and NOISE white noise."""
+    """End-to-end check using librosa fallback: KNOWN, UNKNOWN, and NOISE."""
+    # Force the deterministic librosa MFCC + spectral fallback so this test
+    # does not depend on whether PANNs weights are installed on the machine.
+    monkeypatch.setattr(embedder, "_load_panns_model", lambda: None)
+    monkeypatch.setattr(embedder, "USING_FALLBACK", True)
+
     sr = 32000
     dataset_dir = tmp_path / "synthetic_dataset"
 
@@ -119,3 +124,21 @@ def test_open_set_drops_rare_class() -> None:
 
     thresholds = calibrate_thresholds(embeddings, labels, proto_data)
     assert thresholds["samples_used"] == 4
+
+
+def test_real_panns_path_does_not_crash(tmp_path: Path) -> None:
+    """Smoke-test real PANNs inference when the local checkpoint is present."""
+    checkpoint_path = Path.home() / "panns_data" / "Cnn14_mAP=0.431.pth"
+    if not checkpoint_path.exists():
+        pytest.skip(f"PANNs checkpoint not found at {checkpoint_path}")
+    if not embedder._PANNS_AVAILABLE:
+        pytest.skip("panns_inference/torch not installed in this environment")
+
+    clip_path = tmp_path / "panns_smoke.wav"
+    _write_wav(clip_path, _make_sine(880.0, duration_sec=1.2, sr=32000), sr=32000)
+
+    embedding, label_probs = embedder.get_embedding(clip_path)
+    assert isinstance(embedding, np.ndarray)
+    assert embedding.ndim == 1 and embedding.size > 0
+    assert np.all(np.isfinite(embedding))
+    assert isinstance(label_probs, dict)
