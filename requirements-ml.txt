@@ -1,0 +1,8 @@
+# Heavy ML dependencies for Phase 2 (do NOT install on day one unless ready).
+# Install later with: pip install -r requirements-ml.txt
+
+torch
+open_clip_torch  # provides the `open_clip` Python package for BioCLIP
+umap-learn
+hdbscan
+birdnet

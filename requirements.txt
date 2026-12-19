@@ -1,0 +1,10 @@
+streamlit
+numpy
+pandas
+scikit-learn
+plotly
+librosa
+soundfile
+pillow
+python-dotenv
+pytest
